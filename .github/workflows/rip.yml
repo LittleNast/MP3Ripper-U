@@ -18,38 +18,77 @@ jobs:
         env:
           ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
-          URL=$(python3 -c 'import os, re; m = re.search(r"https?://[^\s\"<>]+", os.environ.get("ISSUE_BODY", "")); print(m.group(0) if m else "")')
+          URL=$(python3 -c '
+          import os, re
+          m = re.search(r"https?://[^\s\"<>]+", os.environ.get("ISSUE_BODY", ""))
+          url = m.group(0) if m else ""
+          if "dropbox.com" in url:
+              url = re.sub(r"([?&])dl=0\b", r"\1dl=1", url)
+              if "dl=1" not in url:
+                  url += ("&dl=1" if "?" in url else "?dl=1")
+          print(url)
+          ')
           [ -z "$URL" ] && exit 1
           echo "apk_url=$URL" >> "$GITHUB_OUTPUT"
 
       - name: Download & Extract Sounds
+        id: extract
         env:
           APK_URL: ${{ steps.parse.outputs.apk_url }}
         run: |
-          wget -q -O game.apk "$APK_URL"
+          wget -q -L -U "Mozilla/5.0" -O game.apk "$APK_URL"
+
+          if ! unzip -tq game.apk >/dev/null 2>&1; then
+            echo "error=The link downloaded a webpage (HTML) instead of a valid .apk file." >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           pip install -q UnityPy
           unzip -q game.apk -d apk_files
           mkdir -p sounds
-          python3 -c 'import UnityPy; env = UnityPy.load("apk_files/assets/bin/Data"); [open(f"sounds/{name}", "wb").write(data) for obj in env.objects if obj.type.name == "AudioClip" for name, data in obj.read().samples.items()]'
+          python3 -c '
+          import os, UnityPy
+          if os.path.exists("apk_files/assets/bin/Data"):
+              env = UnityPy.load("apk_files/assets/bin/Data")
+              for obj in env.objects:
+                  if obj.type.name == "AudioClip":
+                      for name, data in obj.read().samples.items():
+                          open(f"sounds/{name}", "wb").write(data)
+          '
+
+          if [ -z "$(ls -A sounds)" ]; then
+            echo "error=Valid APK downloaded, but no Unity AudioClip files were found." >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           zip -rq sounds.zip sounds
+          echo "success=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload Temporary Zip
+        if: steps.extract.outputs.success == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: extracted-sounds-${{ github.event.issue.number }}
           path: sounds.zip
           retention-days: 1
 
-      - name: Post Download Link & Close Issue
+      - name: Post Result & Close Issue
         uses: actions/github-script@v7
         with:
           script: |
+            const isSuccess = '${{ steps.extract.outputs.success }}' === 'true';
+            const errMsg = `${{ steps.extract.outputs.error }}`;
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            const body = isSuccess
+              ? `Done! **[Open the run page here](${runUrl})** and click **extracted-sounds-${context.issue.number}** under **Artifacts** at the bottom to download your zip. *(Auto-deletes in 24 hours.)*`
+              : `Extraction failed: ${errMsg}`;
+
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: `Done! **[Open the run page here](${runUrl})** and click **extracted-sounds-${context.issue.number}** under **Artifacts** at the bottom to download your zip. *(Auto-deletes in 24 hours.)*`
+              body
             });
             await github.rest.issues.update({
               owner: context.repo.owner,
