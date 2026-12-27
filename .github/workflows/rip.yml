@@ -1,26 +1,59 @@
 name: Rip APK Sounds
+
 on:
-  workflow_dispatch:
-    inputs:
-      apk_url:
-        description: Direct APK Download Link
-        required: true
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+  contents: read
 
 jobs:
   extract:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Download APK
-        run: wget -O game.apk "${{ github.event.inputs.apk_url }}"
-      - name: Install UnityPy and Extract
+      - name: Extract URL
+        id: parse
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
-          pip install UnityPy
+          URL=$(python3 -c 'import os, re; m = re.search(r"https?://[^\s\"<>]+", os.environ.get("ISSUE_BODY", "")); print(m.group(0) if m else "")')
+          [ -z "$URL" ] && exit 1
+          echo "apk_url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Download & Extract Sounds
+        env:
+          APK_URL: ${{ steps.parse.outputs.apk_url }}
+        run: |
+          wget -q -O game.apk "$APK_URL"
+          pip install -q UnityPy
           unzip -q game.apk -d apk_files
           mkdir -p sounds
           python3 -c 'import UnityPy; env = UnityPy.load("apk_files/assets/bin/Data"); [open(f"sounds/{name}", "wb").write(data) for obj in env.objects if obj.type.name == "AudioClip" for name, data in obj.read().samples.items()]'
-          zip -r sounds.zip sounds
-      - name: Upload Sounds Zip
+          zip -rq sounds.zip sounds
+
+      - name: Upload Temporary Zip
         uses: actions/upload-artifact@v4
         with:
-          name: extracted-sounds
+          name: extracted-sounds-${{ github.event.issue.number }}
           path: sounds.zip
+          retention-days: 1
+
+      - name: Post Download Link & Close Issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `Done! **[Open the run page here](${runUrl})** and click **extracted-sounds-${context.issue.number}** under **Artifacts** at the bottom to download your zip. *(Auto-deletes in 24 hours.)*`
+            });
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              state: 'closed'
+            });
