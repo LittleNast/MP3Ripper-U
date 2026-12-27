@@ -26,14 +26,13 @@ jobs:
           m = re.search(r"https?://[^\s\"<>]+", os.environ.get("TEXT_BODY", ""))
           url = m.group(0) if m else ""
           if "dropbox.com" in url:
-              url = url.replace("www.dropbox.com", "https://dropboxusercontent.com")
+              url = url.replace("https://www.dropbox.com", "https://dropboxusercontent.com")
               url = re.sub(r"([?&])dl=0\b", r"\1dl=1", url)
               if "dl=1" not in url:
                   url += ("&dl=1" if "?" in url else "?dl=1")
           print(url)
           ')
           if [ -z "$URL" ]; then
-            echo "No URL found"
             exit 0
           fi
           echo "apk_url=$URL" >> "$GITHUB_OUTPUT"
@@ -44,7 +43,10 @@ jobs:
         env:
           APK_URL: ${{ steps.parse.outputs.apk_url }}
         run: |
-          curl -sL -A "Mozilla/5.0" -o game.apk "$APK_URL"
+          curl -fSL -A "Mozilla/5.0" -o game.apk "$APK_URL" || {
+            echo "error=Failed to download file from URL." >> "$GITHUB_OUTPUT"
+            exit 0
+          }
 
           if ! unzip -tq game.apk >/dev/null 2>&1; then
             echo "error=The link downloaded a webpage (HTML) instead of a valid .apk file." >> "$GITHUB_OUTPUT"
